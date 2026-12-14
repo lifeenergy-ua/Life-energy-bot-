@@ -17,6 +17,7 @@ import traceback
 from datetime import datetime, timedelta
 
 from telegram import (
+    BotCommand,
     InlineKeyboardButton,
     InlineKeyboardMarkup,
     ReplyKeyboardMarkup,
@@ -33,7 +34,7 @@ from telegram.ext import (
     filters,
 )
 
-from sheets import log_lead, log_test, update_lead_status, update_test_button
+from sheets import INTEREST_LABELS, TIME_LABELS, log_lead, log_test, update_lead_status, update_test_button
 import test_flow
 
 logging.basicConfig(
@@ -126,6 +127,44 @@ INTEREST_REPLIES = {
     ),
 }
 
+# Три окремі вкладки головного меню
+MENU_MARATHON, MENU_PROGRAM, MENU_ANALYSIS = "menu_marathon", "menu_program", "menu_analysis"
+MENU_OPTIONS = [
+    (MENU_MARATHON, "🏁 Марафон «Фітнес-фінанс»"),
+    (MENU_PROGRAM, "💡 Програма «Сам собі фінансовий радник»"),
+    (MENU_ANALYSIS, "📊 Запис на фінансовий аналіз"),
+]
+
+MARATHON_TEXT = (
+    "🏁 Марафон «Фітнес-фінанс»\n\n"
+    "6 тижнів, по 6 маленьких дій на тиждень: побачити свої гроші, розібрати завали, "
+    "відкласти першу суму і поставити ціль на рік. Трекер прогресу і Telegram-канал учасників.\n\n"
+    "Вартість — 51 грн.\n"
+    "1. Оплатіть 51 грн на сторінці марафону.\n"
+    "2. Надішліть чек Ірині — у відповідь отримаєте код доступу й посилання на канал.\n"
+    "3. Введіть код на сторінці — і марафон відкриється."
+)
+
+PROGRAM_TEXT = (
+    "💡 Програма «Старт»: стань сам собі фінансовим радником\n\n"
+    "За 1,5 місяця ви робите собі фінансовий аналіз, складаєте план закриття кредитів, "
+    "рахуєте подушку безпеки й розбираєтеся, куди вкладати так, щоб не надурили. "
+    "На виході — фінансовий календар на рік в Excel і сертифікат Life Energy.\n\n"
+    "✔ 7 модулів, уроки в записі, жива зустріч щотижня\n"
+    "✔ чат учасників і супровід куратора\n"
+    "✔ бонус: «Фінансовий навігатор» на рік і перші кроки в професії фінансового радника\n\n"
+    "Вартість — 1777 грн, доступ до матеріалів 3 місяці. На сторінці оплати «Life Energy» "
+    "введіть суму 1777 грн і надішліть чек Ірині."
+)
+
+ANALYSIS_TEXT = (
+    "📊 Особистий фінансовий аналіз\n\n"
+    "Повна картина ваших фінансів: доходи, витрати, борги, заощадження, ризики й цілі — "
+    "і план, що робити далі. Ірина Демидова робить фінансові аналізи з 2013 року, "
+    "понад 2000 аналізів в Україні та Німеччині.\n\n"
+    "Залиште контакт — і ми домовимося про зручний час."
+)
+
 TIME_OPTIONS = [
     ("today", "Сьогодні"),
     ("tomorrow", "Завтра"),
@@ -168,7 +207,8 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
 
     context.user_data.clear()
     context.user_data["started_at"] = datetime.utcnow().isoformat()
-    keyboard = [
+    keyboard = [[InlineKeyboardButton(label, callback_data=key)] for key, label in MENU_OPTIONS]
+    keyboard += [
         [InlineKeyboardButton(label, callback_data=key)] for key, label in INTEREST_OPTIONS
     ]
     keyboard.append([InlineKeyboardButton("🧭 Вже пройшли тест? Введіть бал", callback_data="enter_score")])
@@ -297,6 +337,45 @@ async def test_button(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
         )
 
 
+async def _reply(update: Update, text: str, markup=None) -> None:
+    """Відповідь і на натискання кнопки, і на команду з меню."""
+    if update.callback_query:
+        await update.callback_query.answer()
+        await update.callback_query.message.reply_text(text, reply_markup=markup)
+    else:
+        await update.message.reply_text(text, reply_markup=markup)
+
+
+async def menu_marathon(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
+    markup = InlineKeyboardMarkup([
+        [InlineKeyboardButton("Перейти до марафону — 51 грн", url=MARATHON_URL)],
+        [InlineKeyboardButton("Надіслати чек Ірині", url=IRINA_URL)],
+    ])
+    await _reply(update, MARATHON_TEXT, markup)
+    return CHOOSING_INTEREST
+
+
+async def menu_program(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
+    markup = InlineKeyboardMarkup([
+        [InlineKeyboardButton("Оплатити «Старт» — 1777 грн", url=START_PAY_URL)],
+        [InlineKeyboardButton("Детальна програма на сайті", url=START_PAGE_URL)],
+        [InlineKeyboardButton("Поставити питання Ірині", url=IRINA_URL)],
+    ])
+    await _reply(update, PROGRAM_TEXT, markup)
+    return CHOOSING_INTEREST
+
+
+async def menu_analysis(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
+    """Запис на фінансовий аналіз: далі звичайний сценарій — час, ім'я, телефон, CRM, адміну."""
+    context.user_data["interest"] = "analysis"
+    keyboard = [[InlineKeyboardButton(label, callback_data=key)] for key, label in TIME_OPTIONS]
+    await _reply(update, ANALYSIS_TEXT)
+    target = update.callback_query.message if update.callback_query else update.message
+    await target.reply_text("Коли вам буде зручно поспілкуватися?",
+                            reply_markup=InlineKeyboardMarkup(keyboard))
+    return ASK_TIME
+
+
 async def whoami(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Utility command so the admin can find their own chat_id once."""
     await update.message.reply_text(f"Ваш chat_id: {update.effective_chat.id}")
@@ -360,6 +439,8 @@ async def contact_received(update: Update, context: ContextTypes.DEFAULT_TYPE) -
     context.user_data["status"] = "diagnostic_booked"
 
     user = update.effective_user
+    is_analysis = context.user_data.get("interest") == "analysis"
+    status = "analysis_booked" if is_analysis else "diagnostic_booked"
     try:
         log_lead(
             telegram_username=user.username or "",
@@ -368,18 +449,22 @@ async def contact_received(update: Update, context: ContextTypes.DEFAULT_TYPE) -
             phone=phone,
             interest=context.user_data.get("interest", ""),
             preferred_time=context.user_data.get("preferred_time", ""),
-            status="diagnostic_booked",
+            status=status,
         )
     except Exception:
         err_text = traceback.format_exc().replace("\n", " | ")
         logger.error("SHEET_WRITE_FAILED: %s", err_text)
 
-    await update.message.reply_text(
-        "Записали вас на безкоштовну діагностику фінансового потенціалу. 🌿\n"
-        "Наш консультант зв'яжеться з вами у визначений час. Дякуємо за довіру до Life Energy!",
-        reply_markup=ReplyKeyboardRemove(),
-    )
-    await _notify_admin(context, user, context.user_data, note="Готовий(-а) до діагностики")
+    if is_analysis:
+        confirm = ("Записали вас на фінансовий аналіз. 📊\n"
+                   "Ірина зв'яжеться з вами у визначений час. Дякуємо за довіру до Life Energy!")
+        note = "Запис на фінансовий аналіз"
+    else:
+        confirm = ("Записали вас на безкоштовну діагностику фінансового потенціалу. 🌿\n"
+                   "Наш консультант зв'яжеться з вами у визначений час. Дякуємо за довіру до Life Energy!")
+        note = "Готовий(-а) до діагностики"
+    await update.message.reply_text(confirm, reply_markup=ReplyKeyboardRemove())
+    await _notify_admin(context, user, context.user_data, note=note)
 
     if context.job_queue and context.user_data.get("preferred_time") == "week":
         context.job_queue.run_once(
@@ -446,22 +531,49 @@ async def _notify_admin(context: ContextTypes.DEFAULT_TYPE, user, data: dict, no
         ("raw_message", "Повідомлення"),
     ):
         if data.get(key):
-            lines.append(f"{label}: {data[key]}")
+            labels = {"interest": INTEREST_LABELS, "preferred_time": TIME_LABELS}.get(key, {})
+            value = labels.get(data[key], data[key])
+            lines.append(f"{label}: {value}")
     await context.bot.send_message(chat_id=ADMIN_CHAT_ID, text="\n".join(lines))
 
 
+BOT_COMMANDS = [
+    BotCommand("start", "Головне меню"),
+    BotCommand("marathon", "Марафон «Фітнес-фінанс» — 51 грн"),
+    BotCommand("program", "Програма «Сам собі фінансовий радник»"),
+    BotCommand("analysis", "Запис на фінансовий аналіз"),
+]
+
+
+async def _post_init(app: Application) -> None:
+    """Пункти меню команд Telegram (кнопка «Меню» біля поля введення)."""
+    try:
+        await app.bot.set_my_commands(BOT_COMMANDS)
+    except Exception:
+        logger.warning("Не вдалося оновити меню команд: %s", traceback.format_exc())
+
+
 def build_app() -> Application:
-    app = Application.builder().token(BOT_TOKEN).build()
+    app = Application.builder().token(BOT_TOKEN).post_init(_post_init).build()
 
     interest_pattern = "^(" + "|".join(k for k, _ in INTEREST_OPTIONS) + ")$"
     time_pattern = "^(" + "|".join(k for k, _ in TIME_OPTIONS) + ")$"
     conv = ConversationHandler(
         entry_points=[
             CommandHandler("start", start),
+            CommandHandler("marathon", menu_marathon),
+            CommandHandler("program", menu_program),
+            CommandHandler("analysis", menu_analysis),
+            CallbackQueryHandler(menu_marathon, pattern=f"^{MENU_MARATHON}$"),
+            CallbackQueryHandler(menu_program, pattern=f"^{MENU_PROGRAM}$"),
+            CallbackQueryHandler(menu_analysis, pattern=f"^{MENU_ANALYSIS}$"),
             MessageHandler(filters.Regex(r"(?i)старт"), start),
         ],
         states={
             CHOOSING_INTEREST: [
+                CallbackQueryHandler(menu_marathon, pattern=f"^{MENU_MARATHON}$"),
+                CallbackQueryHandler(menu_program, pattern=f"^{MENU_PROGRAM}$"),
+                CallbackQueryHandler(menu_analysis, pattern=f"^{MENU_ANALYSIS}$"),
                 CallbackQueryHandler(interest_chosen, pattern=interest_pattern),
                 CallbackQueryHandler(ask_score, pattern="^enter_score$"),
             ],

@@ -40,6 +40,7 @@ INTEREST_LABELS = {
     "invest": "Інвестування",
     "business": "Розвиток бізнесу",
     "unsure": "Не визначився",
+    "analysis": "Фінансовий аналіз",
 }
 TIME_LABELS = {
     "today": "Сьогодні",
