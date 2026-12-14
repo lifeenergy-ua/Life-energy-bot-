@@ -10,6 +10,7 @@ The bot NEVER closes a sale or gives final pricing commitments by itself —
 its only job is to qualify, inform, and schedule. Every "ready" lead is
 pushed to the admin's Telegram chat so a human can take over.
 """
+import asyncio
 import logging
 import os
 import traceback
@@ -32,7 +33,8 @@ from telegram.ext import (
     filters,
 )
 
-from sheets import log_lead, update_lead_status
+from sheets import log_lead, log_test, update_lead_status, update_test_button
+import test_flow
 
 logging.basicConfig(
     format="%(asctime)s - %(name)s - %(levelname)s - %(message)s", level=logging.INFO
@@ -40,12 +42,21 @@ logging.basicConfig(
 logger = logging.getLogger(__name__)
 
 BOT_TOKEN = os.environ["BOT_TOKEN"]
-ADMIN_CHAT_ID = os.environ.get("ADMIN_CHAT_ID")  # set after running /whoami once
+ADMIN_CHAT_ID = os.environ.get("ADMIN_CHAT_ID", "1249711052")
+
+# Посилання для фінансового тесту (можна змінити змінними середовища на Railway)
+SITE_URL = os.environ.get("SITE_URL", "https://lifeenergy-ua.github.io/life-energy-site")
+TEST_URL = os.environ.get("TEST_URL", SITE_URL + "/marathon.html#test")
+MARATHON_URL = os.environ.get("MARATHON_URL", SITE_URL + "/marathon.html#marathon")
+START_PAY_URL = os.environ.get("START_PAY_URL", "https://surl.li/jvuldg")
+START_PAGE_URL = os.environ.get("START_PAGE_URL", SITE_URL + "/start.html")
+IRINA_URL = os.environ.get("IRINA_URL", "https://t.me/IrinaDemydova")
+TEST_REMINDER_AFTER = timedelta(days=2)
 
 # ---------------------------------------------------------------------------
 # Conversation states
 # ---------------------------------------------------------------------------
-CHOOSING_INTEREST, ASK_TIME, ASK_NAME, ASK_CONTACT, DIRECT_SURVEY = range(5)
+CHOOSING_INTEREST, ASK_TIME, ASK_NAME, ASK_CONTACT, DIRECT_SURVEY, ASK_SCORE = range(6)
 
 # ---------------------------------------------------------------------------
 # Copy — pulled directly from the Life Energy administrator playbook
@@ -145,13 +156,145 @@ START_KEYWORD = "старт"
 # Handlers
 # ---------------------------------------------------------------------------
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
+    payload = context.args[0] if getattr(context, "args", None) else ""
+    if payload:
+        # Прийшли з сайту з кодом тесту: /start t_21012_2
+        result = test_flow.parse_code(payload)
+        if result:
+            await send_test_result(update, context, result, entry="посилання")
+            return ConversationHandler.END
+        # Код з помилкою — просимо ввести бал вручну
+        return await ask_score(update, context)
+
     context.user_data.clear()
     context.user_data["started_at"] = datetime.utcnow().isoformat()
     keyboard = [
         [InlineKeyboardButton(label, callback_data=key)] for key, label in INTEREST_OPTIONS
     ]
+    keyboard.append([InlineKeyboardButton("🧭 Вже пройшли тест? Введіть бал", callback_data="enter_score")])
+    keyboard.append([InlineKeyboardButton("📝 Безкоштовний тест «Де мої гроші?»", url=TEST_URL)])
     await update.message.reply_text(WELCOME, reply_markup=InlineKeyboardMarkup(keyboard))
     return CHOOSING_INTEREST
+
+
+# ---------------------------------------------------------------------------
+# Фінансовий тест «Де мої гроші?» (код t_… з сайту або ручний ввід бала)
+# ---------------------------------------------------------------------------
+async def ask_score(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
+    markup = InlineKeyboardMarkup([[InlineKeyboardButton("Пройти тест", url=TEST_URL)]])
+    if update.callback_query:
+        await update.callback_query.answer()
+        await update.callback_query.message.reply_text(test_flow.ASK_SCORE_TEXT, reply_markup=markup)
+    else:
+        await update.message.reply_text(test_flow.ASK_SCORE_TEXT, reply_markup=markup)
+    return ASK_SCORE
+
+
+async def score_received(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
+    result = test_flow.parse_manual_score(update.message.text)
+    if not result:
+        markup = InlineKeyboardMarkup([[InlineKeyboardButton("Пройти тест", url=TEST_URL)]])
+        await update.message.reply_text(test_flow.ASK_SCORE_RETRY, reply_markup=markup)
+        return ASK_SCORE
+    await send_test_result(update, context, result, entry="ручний ввід")
+    return ConversationHandler.END
+
+
+async def send_test_result(update: Update, context: ContextTypes.DEFAULT_TYPE,
+                           result: "test_flow.TestResult", entry: str) -> None:
+    chat_id = update.effective_chat.id
+    user = update.effective_user
+    send = context.bot.send_message
+
+    # 1. Результат  2. Шкала (+ пам'ятка, якщо є відповіді)  3. Наступний крок
+    await send(chat_id=chat_id, text=test_flow.message_result(result))
+    await send(chat_id=chat_id, text=test_flow.message_scale(result))
+    keyboard = [
+        [InlineKeyboardButton(test_flow.BUTTONS[key], callback_data=f"tbtn:{key}")]
+        for key in test_flow.button_order(result)
+    ]
+    await send(chat_id=chat_id, text=test_flow.message_next_step(result),
+               reply_markup=InlineKeyboardMarkup(keyboard))
+
+    context.user_data["test_level"] = result.level.name
+    context.user_data["test_score"] = result.score
+    context.user_data["test_code"] = result.code
+
+    # Запис у CRM — новий рядок на кожне проходження
+    label = ", ".join(x for x in [f"@{user.username}" if user.username else "", user.full_name] if x)
+    try:
+        await asyncio.to_thread(
+            log_test,
+            telegram_id=user.id,
+            user_label=label,
+            code=result.code,
+            answers=result.answers,
+            score=result.score,
+            level=result.level.name,
+            priority=test_flow.PRIORITY_LABELS.get(result.priority, ""),
+            entry=entry,
+        )
+    except Exception:
+        logger.error("TEST_SHEET_WRITE_FAILED: %s", traceback.format_exc().replace("\n", " | "))
+
+    # Одне нагадування через 2 дні, якщо жодну кнопку не натиснули
+    if context.job_queue:
+        for job in context.job_queue.get_jobs_by_name(f"test_reminder_{chat_id}"):
+            job.schedule_removal()
+        context.job_queue.run_once(
+            _test_reminder_job, when=TEST_REMINDER_AFTER, chat_id=chat_id,
+            name=f"test_reminder_{chat_id}",
+        )
+
+
+async def _test_reminder_job(context: ContextTypes.DEFAULT_TYPE) -> None:
+    markup = InlineKeyboardMarkup([[InlineKeyboardButton("Написати Ірині", url=IRINA_URL)]])
+    await context.bot.send_message(chat_id=context.job.chat_id, text=test_flow.REMINDER_TEXT,
+                                   reply_markup=markup)
+
+
+async def test_button(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    query = update.callback_query
+    await query.answer()
+    key = query.data.split(":", 1)[1]
+    user = update.effective_user
+    chat_id = update.effective_chat.id
+
+    if context.job_queue:
+        for job in context.job_queue.get_jobs_by_name(f"test_reminder_{chat_id}"):
+            job.schedule_removal()
+    try:
+        await asyncio.to_thread(update_test_button, user.id, test_flow.BUTTON_CRM_LABELS.get(key, key))
+    except Exception:
+        logger.error("TEST_SHEET_UPDATE_FAILED: %s", traceback.format_exc().replace("\n", " | "))
+
+    if key == "marathon":
+        text = ("Марафон «Фітнес-фінанс» — 51 грн, 6 тижнів.\n"
+                "1. Оплатіть 51 грн на сторінці марафону.\n"
+                "2. Надішліть чек Ірині — у відповідь отримаєте код доступу й посилання на канал марафону.\n"
+                "3. Введіть код на сторінці — і марафон відкриється.")
+        markup = InlineKeyboardMarkup([[InlineKeyboardButton("Перейти до марафону", url=MARATHON_URL)]])
+    elif key == "start":
+        text = ("Програма «Старт» — 1777 грн: «Стань сам собі фінансовим радником» + бонусна частина "
+                "про професію радника.\nНа сторінці оплати «Life Energy» введіть суму 1777 грн, "
+                "а потім надішліть чек Ірині — вона відкриє доступ.")
+        markup = InlineKeyboardMarkup([
+            [InlineKeyboardButton("Оплатити «Старт» — 1777 грн", url=START_PAY_URL)],
+            [InlineKeyboardButton("Детальна програма", url=START_PAGE_URL)],
+        ])
+    else:
+        text = "Напишіть Ірині особисто — вона відповість на ваші питання."
+        markup = InlineKeyboardMarkup([[InlineKeyboardButton("Написати Ірині", url=IRINA_URL)]])
+    await query.message.reply_text(text, reply_markup=markup)
+
+    if key in ("start", "irina"):
+        await _notify_admin(
+            context, user,
+            {"raw_message": f"Тест: {context.user_data.get('test_code') or 'ручний ввід'}, "
+                            f"бал {context.user_data.get('test_score', '?')}, "
+                            f"рівень {context.user_data.get('test_level', '?')}"},
+            note="Тест → натиснули «Старт»" if key == "start" else "Тест → «Запитати Ірину»",
+        )
 
 
 async def whoami(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -310,14 +453,20 @@ async def _notify_admin(context: ContextTypes.DEFAULT_TYPE, user, data: dict, no
 def build_app() -> Application:
     app = Application.builder().token(BOT_TOKEN).build()
 
+    interest_pattern = "^(" + "|".join(k for k, _ in INTEREST_OPTIONS) + ")$"
+    time_pattern = "^(" + "|".join(k for k, _ in TIME_OPTIONS) + ")$"
     conv = ConversationHandler(
         entry_points=[
             CommandHandler("start", start),
             MessageHandler(filters.Regex(r"(?i)старт"), start),
         ],
         states={
-            CHOOSING_INTEREST: [CallbackQueryHandler(interest_chosen)],
-            ASK_TIME: [CallbackQueryHandler(time_chosen)],
+            CHOOSING_INTEREST: [
+                CallbackQueryHandler(interest_chosen, pattern=interest_pattern),
+                CallbackQueryHandler(ask_score, pattern="^enter_score$"),
+            ],
+            ASK_TIME: [CallbackQueryHandler(time_chosen, pattern=time_pattern)],
+            ASK_SCORE: [MessageHandler(filters.TEXT & ~filters.COMMAND, score_received)],
             ASK_NAME: [MessageHandler(filters.TEXT & ~filters.COMMAND, name_received)],
             ASK_CONTACT: [
                 MessageHandler(filters.CONTACT, contact_received),
@@ -325,9 +474,11 @@ def build_app() -> Application:
             ],
         },
         fallbacks=[CommandHandler("cancel", cancel)],
+        allow_reentry=True,  # /start t_… з сайту працює навіть посеред іншої розмови
     )
 
     app.add_handler(CommandHandler("whoami", whoami))
+    app.add_handler(CallbackQueryHandler(test_button, pattern=r"^tbtn:"))
     app.add_handler(conv)
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, free_text_fallback))
     return app

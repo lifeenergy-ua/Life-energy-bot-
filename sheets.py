@@ -16,6 +16,7 @@ import json
 import os
 from datetime import datetime
 from functools import lru_cache
+from zoneinfo import ZoneInfo
 
 import gspread
 from google.oauth2.service_account import Credentials
@@ -49,14 +50,19 @@ TIME_LABELS = {
 
 
 @lru_cache(maxsize=1)
-def _worksheet():
+def _spreadsheet():
     if CREDENTIALS_JSON:
         info = json.loads(CREDENTIALS_JSON)
         creds = Credentials.from_service_account_info(info, scopes=SCOPES)
     else:
         creds = Credentials.from_service_account_file(CREDENTIALS_PATH, scopes=SCOPES)
     client = gspread.authorize(creds)
-    sheet = client.open_by_key(SPREADSHEET_ID)
+    return client.open_by_key(SPREADSHEET_ID)
+
+
+@lru_cache(maxsize=1)
+def _worksheet():
+    sheet = _spreadsheet()
     try:
         return sheet.worksheet(SHEET_TAB)
     except gspread.WorksheetNotFound:
@@ -94,3 +100,64 @@ def update_lead_status(telegram_id: int, new_status: str) -> None:
     cell = ws.find(str(telegram_id), in_column=3)
     if cell:
         ws.update_cell(cell.row, 8, new_status)
+
+
+# ---------------------------------------------------------------------------
+# Вкладка «Тест»: результати фінансового тесту з сайту
+# ---------------------------------------------------------------------------
+TEST_TAB = os.environ.get("TEST_SHEET_TAB", "Тест")
+TEST_HEADER = [
+    "Дата і час", "Telegram ID", "Username, ім'я", "Код",
+    "Відповідь 1", "Відповідь 2", "Відповідь 3", "Відповідь 4", "Відповідь 5",
+    "Бал", "Рівень", "Пріоритет", "Спосіб входу", "Натиснута кнопка",
+]
+TEST_ID_COL = 2
+TEST_BUTTON_COL = len(TEST_HEADER)
+KYIV = ZoneInfo("Europe/Kyiv")
+
+
+@lru_cache(maxsize=1)
+def _test_worksheet():
+    sheet = _spreadsheet()
+    try:
+        return sheet.worksheet(TEST_TAB)
+    except gspread.WorksheetNotFound:
+        ws = sheet.add_worksheet(title=TEST_TAB, rows=1000, cols=len(TEST_HEADER))
+        ws.append_row(TEST_HEADER)
+        return ws
+
+
+def log_test(telegram_id: int, user_label: str, code: str, answers, score: int,
+             level: str, priority: str, entry: str) -> None:
+    """Новий рядок на кожне проходження тесту; старі рядки не змінюються."""
+    answers = list(answers) if answers else [""] * 5
+    row = [
+        datetime.now(KYIV).strftime("%d.%m.%Y %H:%M"),
+        str(telegram_id),
+        user_label,
+        code,
+        *[str(a) for a in answers],
+        score,
+        level,
+        priority,
+        entry,
+        "нічого",
+    ]
+    _test_worksheet().append_row(row, value_input_option="USER_ENTERED")
+
+
+def update_test_button(telegram_id: int, button_label: str) -> None:
+    """Записує натиснуту кнопку в останній рядок цієї людини у вкладці «Тест»."""
+    ws = _test_worksheet()
+    cells = ws.findall(str(telegram_id), in_column=TEST_ID_COL)
+    if not cells:
+        return
+    row = max(c.row for c in cells)
+    current = (ws.cell(row, TEST_BUTTON_COL).value or "").strip()
+    if current in ("", "нічого"):
+        new = button_label
+    elif button_label in [x.strip() for x in current.split(",")]:
+        return
+    else:
+        new = f"{current}, {button_label}"
+    ws.update_cell(row, TEST_BUTTON_COL, new)
