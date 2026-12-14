@@ -22,7 +22,7 @@ import gspread
 from google.oauth2.service_account import Credentials
 
 SPREADSHEET_ID = os.environ.get(
-    "SPREADSHEET_ID", "1C8qKB-fpGvoWQyA89pAvtNIlhizuIeyRJUSLv3zKp6A"
+    "SPREADSHEET_ID", "1ypWOMACEJ01gB2JUQ3nF19BOJbcOpTFSZWD5RnLHkyU"
 )
 SHEET_TAB = os.environ.get("SHEET_TAB", "Leads")
 CREDENTIALS_JSON = os.environ.get("GOOGLE_CREDENTIALS_JSON")
