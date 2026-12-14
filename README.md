@@ -51,7 +51,7 @@
 
 Логіка тесту — у `test_flow.py`, перевірки — `python -m pytest tests`.
 Посилання можна змінити змінними середовища: `SITE_URL`, `TEST_URL`, `MARATHON_URL`,
-`START_PAY_URL`, `START_PAGE_URL`, `IRINA_URL`, `TEST_SHEET_TAB`.
+`START_PAY_URL`, `START_PAGE_URL`, `IRINA_URL`, `TEST_SHEET_TAB` (за замовчуванням «Безкоштовний тест»).
 
 ## Крок 1. Отримати токен бота
 
