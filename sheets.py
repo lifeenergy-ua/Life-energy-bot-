@@ -14,6 +14,7 @@ The sheet must have a tab (default "Leads") with this header row in row 1:
 """
 import json
 import os
+import re
 from datetime import datetime
 from functools import lru_cache
 from zoneinfo import ZoneInfo
@@ -156,13 +157,112 @@ def log_test(telegram_id: int, user_label: str, code: str, answers, score: int,
 
 def update_test_button(telegram_id: int, button_label: str) -> None:
     """Дописує натиснуту кнопку в «Подію» останнього рядка цієї людини."""
+    update_test_event(telegram_id, f"кнопка: {button_label}")
+
+
+def update_test_event(telegram_id: int, mark: str) -> None:
+    """Дописує подію (кнопка, номер, відмова) в «Подію» останнього рядка цієї людини."""
     ws = _test_worksheet()
     cells = ws.findall(_tg_contact(telegram_id), in_column=TEST_CONTACT_COL)
     if not cells:
         return
     row = max(c.row for c in cells)
     current = (ws.cell(row, TEST_EVENT_COL).value or "").strip()
-    mark = f"кнопка: {button_label}"
     if mark in current:
         return
     ws.update_cell(row, TEST_EVENT_COL, f"{current}; {mark}" if current else mark)
+
+
+def _now_kyiv() -> str:
+    return datetime.now(KYIV).strftime("%d.%m.%Y %H:%M")
+
+
+def _tab(title: str, header):
+    sheet = _spreadsheet()
+    try:
+        return sheet.worksheet(title)
+    except gspread.WorksheetNotFound:
+        ws = sheet.add_worksheet(title=title, rows=1000, cols=len(header))
+        ws.append_row(header)
+        return ws
+
+
+def _appended_row(response) -> int:
+    """Номер рядка з відповіді append_row ('Квест'!A5:J5 → 5)."""
+    rng = ((response or {}).get("updates") or {}).get("updatedRange", "")
+    m = re.search(r"![A-Z]+(\d+)", rng)
+    return int(m.group(1)) if m else 0
+
+
+# ---------------------------------------------------------------------------
+# Вкладка «Контакти»: підтверджені номери (тест, гайд, квест)
+# ---------------------------------------------------------------------------
+CONTACTS_TAB = os.environ.get("CONTACTS_SHEET_TAB", "Контакти")
+CONTACTS_HEADER = ["Дата", "Telegram", "Telegram ID", "Ім'я", "Телефон",
+                   "Номер підтверджено", "Звідки", "Деталі"]
+
+
+@lru_cache(maxsize=1)
+def _contacts_worksheet():
+    return _tab(CONTACTS_TAB, CONTACTS_HEADER)
+
+
+def log_contact(telegram_username: str, telegram_id: int, name: str, phone: str,
+                verified: bool, source: str, details: str = "") -> None:
+    _contacts_worksheet().append_row([
+        _now_kyiv(),
+        f"@{telegram_username}" if telegram_username else "",
+        str(telegram_id),
+        name,
+        phone,
+        "так" if verified else "ні (введено вручну)",
+        source,
+        details,
+    ])
+
+
+def find_contact(telegram_id: int):
+    """Номер, який ця людина вже залишала, або None."""
+    ws = _contacts_worksheet()
+    cells = ws.findall(str(telegram_id), in_column=3)
+    if not cells:
+        return None
+    row = max(c.row for c in cells)
+    return ws.cell(row, 5).value or None
+
+
+# ---------------------------------------------------------------------------
+# Вкладка «Квест»: один рядок на одне проходження «Куди поділися 20 000?»
+# ---------------------------------------------------------------------------
+QUEST_TAB = os.environ.get("QUEST_SHEET_TAB", "Квест")
+QUEST_HEADER = ["Дата старту", "Ім'я / Telegram", "Telegram ID", "Джерело", "Відповіді",
+                "К / П / З / Ц", "Профіль", "Дійшла до кінця", "Кнопка", "Номер"]
+QUEST_COLS = {name: i + 1 for i, name in enumerate(QUEST_HEADER)}
+
+
+@lru_cache(maxsize=1)
+def _quest_worksheet():
+    return _tab(QUEST_TAB, QUEST_HEADER)
+
+
+def quest_start(user_label: str, telegram_id: int, source: str) -> int:
+    resp = _quest_worksheet().append_row(
+        [_now_kyiv(), user_label, str(telegram_id), source, "", "", "", "ні (сцена 1)", "", ""]
+    )
+    return _appended_row(resp)
+
+
+def quest_update(row: int, values: dict) -> None:
+    """quest_update(5, {"Профіль": "Стратегиня", "Кнопка": "марафон"}) — ключі як у QUEST_HEADER.
+    «Кнопка» дописується через кому, решта полів замінюється."""
+    if not row:
+        return
+    ws = _quest_worksheet()
+    for name, value in values.items():
+        col = QUEST_COLS[name]
+        if name == "Кнопка":
+            current = (ws.cell(row, col).value or "").strip()
+            if value in current.split(", "):
+                continue
+            value = f"{current}, {value}" if current else value
+        ws.update_cell(row, col, value)
