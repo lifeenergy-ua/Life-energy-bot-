@@ -13,7 +13,8 @@ import re
 from dataclasses import dataclass
 from typing import List, Optional
 
-CODE_RE = re.compile(r"^t_([0-2]{5})_([1-3])$")
+# Необов'язковий хвіст _g — людина прийшла на тест із гри з монетками на головній
+CODE_RE = re.compile(r"^t_([0-2]{5})_([1-3])(?:_(g))?$")
 
 QUESTION_KEYS = ["облік", "подушка", "план", "відкладання", "впевненість"]
 
@@ -100,6 +101,7 @@ class TestResult:
     score: int
     level: Level
     code: str = ""
+    from_game: bool = False
 
 
 def level_for(score: int) -> Level:
@@ -117,7 +119,7 @@ def parse_code(code: str) -> Optional[TestResult]:
     answers = [int(c) for c in m.group(1)]
     priority = int(m.group(2))
     score = sum(answers)
-    return TestResult(answers, priority, score, level_for(score), code.strip())
+    return TestResult(answers, priority, score, level_for(score), code.strip(), from_game=bool(m.group(3)))
 
 
 def parse_manual_score(text: str) -> Optional[TestResult]:

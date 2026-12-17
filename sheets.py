@@ -266,3 +266,13 @@ def quest_update(row: int, values: dict) -> None:
                 continue
             value = f"{current}, {value}" if current else value
         ws.update_cell(row, col, value)
+
+
+# ---------------------------------------------------------------------------
+# Читання для /stats (рядки без заголовка)
+# ---------------------------------------------------------------------------
+def read_stats_rows():
+    def rows(ws):
+        values = ws.get_all_values()
+        return values[1:] if values else []
+    return rows(_test_worksheet()), rows(_contacts_worksheet()), rows(_quest_worksheet())

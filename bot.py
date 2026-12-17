@@ -16,6 +16,7 @@ import os
 import re
 import traceback
 from urllib.parse import quote
+from zoneinfo import ZoneInfo
 from datetime import datetime, timedelta
 
 from telegram import (
@@ -39,9 +40,10 @@ from telegram.ext import (
 
 from sheets import (
     INTEREST_LABELS, TIME_LABELS, find_contact, log_contact, log_lead, log_test, quest_start,
-    quest_update, update_lead_status, update_test_button, update_test_event,
+    quest_update, read_stats_rows, update_lead_status, update_test_button, update_test_event,
 )
 import quest_flow
+import stats_flow
 import test_flow
 
 logging.basicConfig(
@@ -62,6 +64,7 @@ START_PAY_URL = os.environ.get("START_PAY_URL", "https://surl.li/jvuldg")
 START_PAGE_URL = os.environ.get("START_PAGE_URL", SITE_URL + "/start.html")
 IRINA_URL = os.environ.get("IRINA_URL", "https://t.me/IrinaDemydova")
 GUIDE_URL = os.environ.get("GUIDE_URL", SITE_URL + "/guide.html")
+KYIV = ZoneInfo("Europe/Kyiv")
 TEST_REMINDER_AFTER = timedelta(days=2)
 GATE_REMINDER_AFTER = timedelta(days=2)
 QUEST_RESUME_AFTER = timedelta(hours=24)
@@ -212,7 +215,8 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
     payload = context.args[0] if getattr(context, "args", None) else ""
     if payload.startswith("guide"):
         # Подарунок із сайту (8 монет) → гайд за номер телефону
-        await guide_entry(update, context, source="сайт: подарунок за 8 монет")
+        source = "гра на сайті: подарунок за 8 монет" if payload == "guide_game" else "сайт: подарунок за 8 монет"
+        await guide_entry(update, context, source=source)
         return ConversationHandler.END
     if payload.startswith("quest"):
         await quest_intro(update, context, source=quest_flow.source_label(payload))
@@ -221,7 +225,8 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
         # Прийшли з сайту з кодом тесту: /start t_21012_2
         result = test_flow.parse_code(payload)
         if result:
-            await send_test_result(update, context, result, entry="посилання")
+            await send_test_result(update, context, result,
+                                   entry="посилання з гри" if result.from_game else "посилання")
             return ConversationHandler.END
         # Код з помилкою — просимо ввести бал вручну
         return await ask_score(update, context)
@@ -430,7 +435,8 @@ def _gate_details(context: ContextTypes.DEFAULT_TYPE, kind: str) -> str:
     ud = context.user_data
     if kind == "test" and ud.get("test_result"):
         r = ud["test_result"]
-        return f"бал {r.score}, рівень {r.level.name}" + (f", код {r.code}" if r.code else "")
+        return (f"бал {r.score}, рівень {r.level.name}" + (f", код {r.code}" if r.code else "")
+                + (", з гри на сайті" if r.from_game else ""))
     if kind == "quest" and ud.get("quest", {}).get("profile"):
         return f"профіль «{quest_flow.PROFILES[ud['quest']['profile']].name}»"
     if kind == "guide":
@@ -806,6 +812,22 @@ async def menu_analysis(update: Update, context: ContextTypes.DEFAULT_TYPE) -> i
     return ASK_TIME
 
 
+async def stats(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """/stats — лише для адміна: гра на сайті → тест → бот, гайд, квест, номери."""
+    if str(update.effective_chat.id) != str(ADMIN_CHAT_ID):
+        await update.message.reply_text("Ця команда доступна лише адміністратору Life Energy.")
+        return
+    await update.message.reply_text("Рахую… ⏳")
+    try:
+        test_rows, contact_rows, quest_rows = await asyncio.to_thread(read_stats_rows)
+    except Exception:
+        logger.error("STATS_READ_FAILED: %s", traceback.format_exc().replace("\n", " | "))
+        await update.message.reply_text("Не вдалося прочитати Google-таблицю. Спробуйте ще раз за хвилину.")
+        return
+    numbers = stats_flow.compute(test_rows, contact_rows, quest_rows, datetime.now(KYIV))
+    await update.message.reply_text(stats_flow.message(numbers))
+
+
 async def whoami(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Utility command so the admin can find their own chat_id once."""
     await update.message.reply_text(f"Ваш chat_id: {update.effective_chat.id}")
@@ -1041,6 +1063,7 @@ def build_app() -> Application:
     )
 
     app.add_handler(CommandHandler("whoami", whoami))
+    app.add_handler(CommandHandler("stats", stats))
     app.add_handler(CommandHandler("quest", quest_command))
     app.add_handler(CommandHandler("guide", guide_command))
     app.add_handler(CallbackQueryHandler(test_button, pattern=r"^tbtn:"))

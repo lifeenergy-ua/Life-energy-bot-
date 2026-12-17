@@ -53,3 +53,10 @@ def test_button_order():
     assert tf.START_NOTE in tf.message_next_step(tf.parse_code("t_21012_3"))
     assert tf.START_NOTE not in tf.message_next_step(tf.parse_code("t_21012_1"))
     assert tf.button_order(tf.parse_manual_score("9"))[0] == "start"
+
+
+def test_code_from_game():
+    r = tf.parse_code("t_21012_2_g")
+    assert r.score == 6 and r.from_game
+    assert not tf.parse_code("t_21012_2").from_game
+    assert tf.parse_code("t_21012_2_x") is None
