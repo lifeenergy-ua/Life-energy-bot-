@@ -211,8 +211,9 @@ START_KEYWORD = "старт"
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
     payload = context.args[0] if getattr(context, "args", None) else ""
     if payload.startswith("guide"):
-        # Подарунок із сайту (8 монет) → гайд за номер телефону
-        await guide_entry(update, context, source="сайт: подарунок за 8 монет")
+        # guide — подарунок із сайту (8 монет); guide_link — коротке посилання /gaid/ для тих, хто пише «гайд»
+        source = "посилання /gaid/ (запит «гайд»)" if payload == "guide_link" else "сайт: подарунок за 8 монет"
+        await guide_entry(update, context, source=source)
         return ConversationHandler.END
     if payload.startswith("quest"):
         await quest_intro(update, context, source=quest_flow.source_label(payload))
